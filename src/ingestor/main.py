@@ -24,6 +24,16 @@ location = os.environ.get("GOOGLE_CLOUD_LOCATION", "")
 secret_id = os.environ.get("GCP_SECRET_ID", "")
 
 
+class ImportFailedError(RuntimeError):
+    """RAG Engine finished the import but reports the file as failed.
+
+    Raised so Eventarc retries the event: the Gemini parser fails now and then with a transient
+    ``internal error`` that passes on a second try, and without the retry the paper is never
+    imported. The reason is not in the response; it is in the import operation's
+    ``genericMetadata.partialFailures``.
+    """
+
+
 def get_corpus_id() -> str:
     """Retrieve the RAG Corpus ID from Secret Manager."""
     client = secretmanager.SecretManagerServiceClient()
@@ -90,8 +100,15 @@ def process_file(cloud_event: CloudEvent) -> None:
                 timeout=500,
             )
         )
-        logger.info(f"Import completed. Imported files count: {response.imported_rag_files_count}")
     except Exception as e:
         logger.error(f"Failed to import file to RAG: {e}")
         # Explicitly raise so Eventarc/PubSub knows to retry this event
         raise e
+
+    imported = response.imported_rag_files_count
+    skipped = response.skipped_rag_files_count
+    failed = response.failed_rag_files_count
+    logger.info(f"Import completed: imported {imported}, skipped {skipped}, failed {failed}")
+    if failed:
+        # A file that is already in the corpus comes back as skipped on the retry, which is success.
+        raise ImportFailedError(f"RAG Engine could not import {gcs_source[0]}; Eventarc retries the event")

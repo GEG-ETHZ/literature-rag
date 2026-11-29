@@ -46,6 +46,11 @@ adopt SemVer strictly.
 
 ### Fixed
 
+- The ingestion function raises when RAG Engine reports the file as failed, so Eventarc
+  retries the event. A transient Gemini parser `internal error` used to be logged as
+  "Imported files count: 0" and the paper was never imported. The log now shows imported,
+  skipped and failed counts; a file already in the corpus counts as success.
+
 ### Removed
 
 - Firestore database, `roles/datastore.user`, `pypdf`.
