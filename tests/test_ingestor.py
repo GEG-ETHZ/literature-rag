@@ -1,6 +1,8 @@
 from unittest.mock import MagicMock
 
+import pytest
 from cloudevents.http import CloudEvent
+from pytest_mock import MockerFixture
 
 from ingestor.main import get_corpus_id, process_file
 
@@ -55,15 +57,36 @@ def test_process_file_missing_data(mocker):
     mock_import.assert_not_called()
 
 
-def test_process_file_success(mocker):
+EU_MODEL = "projects/123/locations/eu/publishers/google/models/gemini-3.8-flash"
+
+
+def import_response(imported: int = 0, failed: int = 0, skipped: int = 0) -> MagicMock:
+    response = MagicMock()
+    response.imported_rag_files_count = imported
+    response.failed_rag_files_count = failed
+    response.skipped_rag_files_count = skipped
+    return response
+
+
+def run_import(mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, response: MagicMock) -> None:
+    monkeypatch.setenv("GEMINI_MODEL_NAME", EU_MODEL)
+    mocker.patch("ingestor.main.get_corpus_id", return_value="mock_corpus_123")
+    mocker.patch("ingestor.main.vertexai.init")
+    mocker.patch("ingestor.main.rag.import_files", return_value=response)
+    mocker.patch("ingestor.main.project_id", "test-project")
+    mocker.patch("ingestor.main.location", "europe-west1")
+    attributes = {"type": "google.cloud.storage.object.v1.finalized", "source": "test"}
+    process_file(CloudEvent(attributes, {"bucket": "test-bucket", "name": "paper.pdf"}))
+
+
+def test_process_file_success(mocker, monkeypatch):
+    monkeypatch.setenv("GEMINI_MODEL_NAME", EU_MODEL)
     mock_get_corpus = mocker.patch("ingestor.main.get_corpus_id")
     mock_get_corpus.return_value = "mock_corpus_123"
 
     mock_vertexai_init = mocker.patch("ingestor.main.vertexai.init")
     mock_import_files = mocker.patch("ingestor.main.rag.import_files")
-    mock_response = MagicMock()
-    mock_response.imported_rag_files_count = 1
-    mock_import_files.return_value = mock_response
+    mock_import_files.return_value = import_response(imported=1)
 
     mock_llm_parser = mocker.patch("ingestor.main.rag.LlmParserConfig", create=True)
     mock_chunking_config = mocker.patch("ingestor.main.rag.ChunkingConfig", create=True)
@@ -94,7 +117,21 @@ def test_process_file_success(mocker):
 
     mock_chunking_config.assert_called_once_with(chunk_size=512, chunk_overlap=50)
     mock_transformation_config.assert_called_once_with(chunking_config=mock_chunking_config.return_value)
-    mock_llm_parser.assert_called_once_with(model_name="gemini-2.5-flash")
+    mock_llm_parser.assert_called_once_with(model_name=EU_MODEL)
+
+
+def test_process_file_requires_model_name(mocker, monkeypatch):
+    monkeypatch.delenv("GEMINI_MODEL_NAME", raising=False)
+    mocker.patch("ingestor.main.get_corpus_id", return_value="mock_corpus_123")
+    mocker.patch("ingestor.main.vertexai.init")
+    mock_import = mocker.patch("ingestor.main.rag.import_files")
+
+    attributes = {"type": "google.cloud.storage.object.v1.finalized", "source": "test"}
+    event = CloudEvent(attributes, {"bucket": "test-bucket", "name": "test_document.pdf"})
+
+    with pytest.raises(ValueError, match="GEMINI_MODEL_NAME"):
+        process_file(event)
+    mock_import.assert_not_called()
 
 
 def test_process_file_get_corpus_id_fails(mocker):
@@ -116,7 +153,8 @@ def test_process_file_get_corpus_id_fails(mocker):
     mock_import.assert_not_called()
 
 
-def test_process_file_import_fails(mocker):
+def test_process_file_import_fails(mocker, monkeypatch):
+    monkeypatch.setenv("GEMINI_MODEL_NAME", EU_MODEL)
     mock_get_corpus = mocker.patch("ingestor.main.get_corpus_id")
     mock_get_corpus.return_value = "mock_corpus_123"
 
@@ -138,3 +176,26 @@ def test_process_file_import_fails(mocker):
         process_file(event)
 
     mock_import_files.assert_called_once()
+
+
+def test_a_file_that_failed_inside_the_import_raises_so_eventarc_retries(mocker, monkeypatch):
+    from ingestor.main import ImportFailedError
+
+    with pytest.raises(ImportFailedError, match="gs://test-bucket/paper.pdf"):
+        run_import(mocker, monkeypatch, import_response(failed=1))
+
+
+def test_an_already_imported_file_counts_as_success(mocker, monkeypatch, caplog):
+    import logging
+
+    with caplog.at_level(logging.INFO):
+        run_import(mocker, monkeypatch, import_response(skipped=1))
+    assert "imported 0, skipped 1, failed 0" in caplog.text
+
+
+def test_a_successful_import_logs_all_three_counts(mocker, monkeypatch, caplog):
+    import logging
+
+    with caplog.at_level(logging.INFO):
+        run_import(mocker, monkeypatch, import_response(imported=1))
+    assert "imported 1, skipped 0, failed 0" in caplog.text
