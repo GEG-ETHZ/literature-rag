@@ -31,4 +31,6 @@ least 80 % coverage. `just tf-check` validates the Terraform without touching st
 - How the group uses the RAG: `README.md`. geg-ops `computing/ai/literature-rag.md` only links here.
 - How the bucket was filled in October 2026: `docs/migration-2026-10.md`.
 - Papers still missing: `docs/missing-papers/`.
-- Why citations come from the object metadata and not Firestore: `CHANGELOG.md`, geg-ops #367.
+- Why citations come from the object metadata and not Firestore: geg-ops #367.
+- What changed: the GitHub release lists it, from the merged pull requests' titles. There is no
+  changelog.
